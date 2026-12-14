@@ -56,14 +56,20 @@ jobs:
       - name: Instalar dependências
         run: pip install -e ".[dev]"
 
+      # Janela de 60 dias: arquiva também edições do MPRR que ficaram para trás
+      # (dedupe no R2, então repetir não baixa nada). continue-on-error deixa o
+      # commit e a indexação rodarem; a falha volta a pintar o job de vermelho
+      # no último passo, "Sinalizar falha na coleta".
       - name: Coletar diários (PDF -> R2 + Wayback)
+        id: coleta
+        continue-on-error: true
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
           R2_PUBLIC_DOMAIN: ${{ secrets.R2_PUBLIC_DOMAIN }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: python -m scripts.coletar --data hoje --fonte todas
+        run: python -m scripts.coletar --data hoje --fonte todas --recuperar-dias 60
 
       - name: Commit dos JSONs novos
         run: |
@@ -97,6 +103,12 @@ jobs:
             exit 0
           fi
           python -m scripts.indexar_diaria --data hoje --fonte todas
+
+      - name: Sinalizar falha na coleta
+        if: steps.coleta.outcome == 'failure'
+        run: |
+          echo "::error::A coleta falhou em pelo menos uma fonte (ver o passo 'Coletar diários')."
+          exit 1
 
   # 06 UTC (2h Roraima): gera o editorial (coleta inline via dedupe + classifica)
   # e publica HTML + sidecar + índice no R2. Também é o caminho do disparo manual.

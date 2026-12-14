@@ -31,6 +31,7 @@ def _get_session_with_csrf() -> tuple[requests.Session, str]:
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
     response = session.get(LISTAGEM, timeout=TIMEOUT)
+    response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
     meta = soup.find("meta", attrs={"name": "csrf-token"})
     if not meta or not meta.get("content"):
@@ -46,6 +47,7 @@ def _fetch_year_html(year: int) -> str:
         data={"_token": token, "ano": str(year)},
         timeout=TIMEOUT,
     )
+    response.raise_for_status()
     return response.text
 
 
@@ -92,11 +94,13 @@ def list_year(year: int) -> list[dict]:
 
 
 def discover(data_alvo: date) -> dict | None:
-    """Encontra o diário do MPRR em uma data específica; None se não existe."""
-    try:
-        items = list_year(data_alvo.year)
-    except requests.RequestException:
-        return None
+    """Encontra o diário do MPRR em uma data específica; None se não existe.
+
+    Erro de rede (timeout, conexão) e status HTTP de erro PROPAGAM, como no
+    TJRR: devolver None aqui confundia portal inacessível com "sem diário"
+    e escondeu semanas de timeouts (out-dez/2026) sob jobs verdes.
+    """
+    items = list_year(data_alvo.year)
     iso = data_alvo.isoformat()
     for item in items:
         if item["data_edicao"] == iso:

@@ -205,6 +205,18 @@ def test_get_session_with_csrf_define_user_agent_observatorio(mocker):
     assert "ObservatorioRoraima" in session_mock.headers.get("User-Agent", "")
 
 
+def test_get_session_with_csrf_levanta_em_status_http_de_erro(mocker):
+    resposta = MagicMock(text=HTML_FIXTURE)
+    resposta.raise_for_status.side_effect = requests.HTTPError("403 Forbidden")
+    session_mock = MagicMock()
+    session_mock.headers = {}
+    session_mock.get.return_value = resposta
+    mocker.patch("requests.Session", return_value=session_mock)
+
+    with pytest.raises(requests.HTTPError):
+        _get_session_with_csrf()
+
+
 # --------------------------------------------------------------------------
 # GRUPO D: _fetch_year_html
 # --------------------------------------------------------------------------
@@ -224,6 +236,20 @@ def test_fetch_year_html_faz_post_com_token_e_ano(mocker):
     url = call.args[0] if call.args else call.kwargs["url"]
     assert "/servicos/diario" in url
     assert call.kwargs["data"] == {"_token": "tok-x", "ano": "2025"}
+
+
+def test_fetch_year_html_levanta_em_status_http_de_erro(mocker):
+    resposta = MagicMock(text="<html/>")
+    resposta.raise_for_status.side_effect = requests.HTTPError("500")
+    session_mock = MagicMock()
+    session_mock.post.return_value = resposta
+    mocker.patch(
+        "fontes.mprr._get_session_with_csrf",
+        return_value=(session_mock, "tok-x"),
+    )
+
+    with pytest.raises(requests.HTTPError):
+        _fetch_year_html(2025)
 
 
 # --------------------------------------------------------------------------
@@ -270,13 +296,16 @@ def test_discover_retorna_none_se_data_nao_existe(mocker):
     assert discover(date(2026, 4, 29)) is None
 
 
-def test_discover_retorna_none_em_erro_de_rede(mocker):
+def test_discover_propaga_erro_de_rede(mocker):
+    # Erro de rede NÃO pode virar "sem diário": engolir aqui mascarou
+    # semanas de timeouts (out-dez/2026) como ausência de edição.
     mocker.patch(
         "fontes.mprr.list_year",
-        side_effect=requests.RequestException("network down"),
+        side_effect=requests.ConnectTimeout("network down"),
     )
 
-    assert discover(date(2026, 4, 30)) is None
+    with pytest.raises(requests.RequestException):
+        discover(date(2026, 4, 30))
 
 
 # --------------------------------------------------------------------------

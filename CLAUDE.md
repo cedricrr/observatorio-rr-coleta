@@ -26,6 +26,7 @@ Política editorial: a **coleta** não faz triagem (baixa tudo). A **classifica�
 # Coleta de um dia (descobre, baixa, sobe ao R2, grava metadata)
 .venv/bin/python -m scripts.coletar --data hoje --fonte todas
 .venv/bin/python -m scripts.coletar --data 2026-06-03 --fonte mprr
+.venv/bin/python -m scripts.coletar --data hoje --fonte mprr --recuperar-dias 60  # + edições perdidas na janela (usado pelo Actions)
 
 # Jornal editorial (coleta inline + classifica + renderiza HTML + sidecar)
 .venv/bin/python -m scripts.jornal_diario --data hoje --fonte todas
@@ -67,6 +68,7 @@ Cada fonte é um módulo com uma interface comum, carregada dinamicamente via `i
 Diferenças importantes entre fontes:
 - **MPRR** tem `numero` de edição (várias por dia possíveis) e usa CSRF/sessão; **TJRR** é uma edição por data, sem número. A chave R2 e o nome do JSON ganham sufixo `-<numero>` só quando há número.
 - **Throughput muito assimétrico**: TJRR ~98s/data, MPRR ~8s/edição (~12x). Planeje janelas de TJRR com folga.
+- **Erro de rede propaga nas duas fontes**: `discover` só devolve `None` quando a edição não existe. Timeout, conexão recusada e status HTTP de erro levantam exceção. Antes, o MPRR engolia o erro e semanas de timeouts (22/10–14/12/2026) passaram como "sem diário".
 
 ### Pipeline de coleta (`scripts/coletar.py`)
 
