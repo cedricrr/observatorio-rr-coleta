@@ -12,6 +12,7 @@ from scripts.coletar import (
     main,
     processar_descoberta,
     processar_fonte,
+    recuperar_pendentes,
 )
 
 
@@ -308,3 +309,143 @@ def test_main_retorna_um_se_houve_erro(mocker):
 
     assert rc == 1
     assert chamadas == ["mprr", "tjrr"]
+
+
+# --------------------------------------------------------------------------
+# GRUPO D — recuperar_pendentes (catch-up de edições perdidas)
+# --------------------------------------------------------------------------
+
+def _item(data_iso: str, numero: int) -> dict:
+    return {
+        "url": f"https://mprr.mp.br/{numero}.pdf",
+        "data_edicao": data_iso,
+        "numero": numero,
+        "titulo": f"Diário Eletrônico do MPRR n. {numero}-2026",
+    }
+
+
+def _patch_modulo(mocker, mod):
+    mocker.patch("scripts.coletar.importlib.import_module", return_value=mod)
+
+
+def test_recuperar_pendentes_processa_so_a_janela(mocker):
+    mod = MagicMock()
+    mod.list_year.return_value = [
+        _item("2026-10-01", 1050),  # fora da janela
+        _item("2026-10-22", 1065),
+        _item("2026-11-17", 1081),
+        _item("2026-12-14", 1100),
+        _item("2026-12-15", 1101),  # futuro em relação à data alvo
+    ]
+    proc = mocker.patch(
+        "scripts.coletar.processar_descoberta",
+        side_effect=lambda f, d, r2: {"ja_existia": d["numero"] == 1081},
+    )
+
+    # importlib por último: mocker.patch resolve alvos via import_module.
+    _patch_modulo(mocker, mod)
+    resumo = recuperar_pendentes(_fonte_mprr(), date(2026, 12, 14), MagicMock(), dias=60)
+
+    numeros = [c.args[1]["numero"] for c in proc.call_args_list]
+    assert numeros == [1065, 1081, 1100]
+    assert resumo == {"novas": 2, "ja_existiam": 1, "falhas": 0}
+
+
+def test_recuperar_pendentes_lista_ano_anterior_quando_janela_cruza_o_ano(mocker):
+    mod = MagicMock()
+    mod.list_year.side_effect = lambda ano: {
+        2025: [_item("2025-12-20", 870)],
+        2026: [_item("2026-01-05", 879)],
+    }[ano]
+    mocker.patch(
+        "scripts.coletar.processar_descoberta",
+        return_value={"ja_existia": False},
+    )
+
+    # importlib por último: mocker.patch resolve alvos via import_module.
+    _patch_modulo(mocker, mod)
+    resumo = recuperar_pendentes(_fonte_mprr(), date(2026, 1, 10), MagicMock(), dias=30)
+
+    assert sorted(c.args[0] for c in mod.list_year.call_args_list) == [2025, 2026]
+    assert resumo["novas"] == 2
+
+
+def test_recuperar_pendentes_conta_falha_de_download(mocker):
+    mod = MagicMock()
+    mod.list_year.return_value = [_item("2026-12-10", 1097), _item("2026-12-11", 1098)]
+    mocker.patch(
+        "scripts.coletar.processar_descoberta",
+        side_effect=[None, {"ja_existia": False}],
+    )
+
+    # importlib por último: mocker.patch resolve alvos via import_module.
+    _patch_modulo(mocker, mod)
+    resumo = recuperar_pendentes(_fonte_mprr(), date(2026, 12, 14), MagicMock(), dias=10)
+
+    assert resumo == {"novas": 1, "ja_existiam": 0, "falhas": 1}
+
+
+def test_recuperar_pendentes_propaga_erro_de_rede_da_listagem(mocker):
+    mod = MagicMock()
+    mod.list_year.side_effect = requests.ReadTimeout("portal mudo")
+
+    # importlib por último: mocker.patch resolve alvos via import_module.
+    _patch_modulo(mocker, mod)
+    with pytest.raises(requests.RequestException):
+        recuperar_pendentes(_fonte_mprr(), date(2026, 12, 14), MagicMock(), dias=10)
+
+
+def test_recuperar_pendentes_devolve_none_se_fonte_nao_lista(mocker):
+    mod = MagicMock(spec=["discover"])  # sem list_year (caso do TJRR)
+
+    # importlib por último: mocker.patch resolve alvos via import_module.
+    _patch_modulo(mocker, mod)
+    assert recuperar_pendentes(_fonte_mprr(), date(2026, 12, 14), MagicMock(), dias=10) is None
+
+
+def test_main_com_recuperar_dias_usa_recuperacao_e_cai_pro_discover_sem_listagem(mocker):
+    fontes_mock = [
+        Fonte(codigo="mprr", nome="MPRR", discovery_module="mprr"),
+        Fonte(codigo="tjrr", nome="TJRR", discovery_module="tjrr"),
+    ]
+    mocker.patch("scripts.coletar.FONTES", fontes_mock)
+    mocker.patch("scripts.coletar.R2Client.from_env", return_value=MagicMock())
+    recup = mocker.patch(
+        "scripts.coletar.recuperar_pendentes",
+        side_effect=lambda f, d, r2, dias: (
+            {"novas": 1, "ja_existiam": 0, "falhas": 0} if f.codigo == "mprr" else None
+        ),
+    )
+    proc_fonte = mocker.patch(
+        "scripts.coletar.processar_fonte",
+        return_value={"ja_existia": False},
+    )
+
+    rc = main(["--data", "2026-12-14", "--fonte", "todas", "--recuperar-dias", "60"])
+
+    assert rc == 0
+    assert [c.args[0].codigo for c in recup.call_args_list] == ["mprr", "tjrr"]
+    assert recup.call_args_list[0].kwargs["dias"] == 60
+    assert [c.args[0].codigo for c in proc_fonte.call_args_list] == ["tjrr"]
+
+
+def test_main_retorna_um_se_recuperacao_teve_falhas(mocker):
+    mocker.patch("scripts.coletar.R2Client.from_env", return_value=MagicMock())
+    mocker.patch(
+        "scripts.coletar.recuperar_pendentes",
+        return_value={"novas": 0, "ja_existiam": 3, "falhas": 1},
+    )
+
+    rc = main(["--data", "hoje", "--fonte", "mprr", "--recuperar-dias", "30"])
+
+    assert rc == 1
+
+
+def test_main_sem_recuperar_dias_nao_chama_recuperacao(mocker):
+    mocker.patch("scripts.coletar.R2Client.from_env", return_value=MagicMock())
+    recup = mocker.patch("scripts.coletar.recuperar_pendentes")
+    mocker.patch("scripts.coletar.processar_fonte", return_value={"ja_existia": False})
+
+    main(["--data", "hoje", "--fonte", "mprr"])
+
+    recup.assert_not_called()
