@@ -153,6 +153,42 @@ def processar_fonte(
     return processar_descoberta(fonte, descoberta, r2)
 
 
+def recuperar_pendentes(
+    fonte: Fonte,
+    data_alvo: date,
+    r2: R2Client,
+    dias: int,
+) -> dict | None:
+    """Arquiva toda edição listada em [data_alvo - dias, data_alvo] que falte no R2.
+
+    Só para fontes com listagem (`list_year`); devolve None nas demais, para o
+    chamador cair no `discover` do dia. O dedupe continua no R2
+    (`processar_descoberta`), então repetir a janela não baixa nada de novo.
+    Erro de rede na listagem propaga. Devolve a contagem
+    {"novas", "ja_existiam", "falhas"}.
+    """
+    mod = importlib.import_module(f"fontes.{fonte.discovery_module}")
+    if not hasattr(mod, "list_year"):
+        return None
+    inicio = data_alvo - timedelta(days=dias)
+    itens: list[dict] = []
+    for ano in range(inicio.year, data_alvo.year + 1):
+        itens.extend(mod.list_year(ano))
+
+    resumo = {"novas": 0, "ja_existiam": 0, "falhas": 0}
+    for item in sorted(itens, key=lambda d: (d["data_edicao"], d.get("numero") or 0)):
+        if not inicio.isoformat() <= item["data_edicao"] <= data_alvo.isoformat():
+            continue
+        meta = processar_descoberta(fonte, item, r2)
+        if meta is None:
+            resumo["falhas"] += 1
+        elif meta.get("ja_existia"):
+            resumo["ja_existiam"] += 1
+        else:
+            resumo["novas"] += 1
+    return resumo
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point CLI: --data {hoje|ontem|YYYY-MM-DD} --fonte {codigo|todas}."""
     parser = argparse.ArgumentParser(
@@ -163,6 +199,15 @@ def main(argv: list[str] | None = None) -> int:
         "--fonte",
         choices=[f.codigo for f in FONTES] + ["todas"],
         default="todas",
+    )
+    parser.add_argument(
+        "--recuperar-dias",
+        type=int,
+        default=0,
+        help=(
+            "Para fontes com listagem (MPRR): arquiva também as edições dos "
+            "últimos N dias que faltam no R2. 0 = só a data alvo."
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -183,9 +228,23 @@ def main(argv: list[str] | None = None) -> int:
     houve_erro = False
     for fonte in fontes_a_processar:
         try:
-            processar_fonte(fonte, data_alvo, r2)
+            resumo = None
+            if args.recuperar_dias > 0:
+                resumo = recuperar_pendentes(
+                    fonte, data_alvo, r2, dias=args.recuperar_dias,
+                )
+            if resumo is None:
+                processar_fonte(fonte, data_alvo, r2)
+            else:
+                print(
+                    f"[{fonte.codigo}] janela de {args.recuperar_dias} dias: "
+                    f"{resumo['novas']} novas, {resumo['ja_existiam']} já no R2, "
+                    f"{resumo['falhas']} falhas"
+                )
+                if resumo["falhas"]:
+                    houve_erro = True
         except Exception as e:
-            print(f"[{fonte.codigo}] erro: {e}", file=sys.stderr)
+            print(f"[{fonte.codigo}] erro: {type(e).__name__}: {e}", file=sys.stderr)
             houve_erro = True
     return 1 if houve_erro else 0
 

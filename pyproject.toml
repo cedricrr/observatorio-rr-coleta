@@ -30,6 +30,12 @@ dev = [
 [tool.ruff]
 line-length = 100
 
+[tool.ruff.lint]
+# Fixa o conjunto de regras: o ruff não tem versão travada no CI e versões
+# novas ampliaram o padrão, deixando o CI vermelho desde ago/2026 sem
+# mudança no código. Ampliar estas regras deve ser uma decisão explícita.
+select = ["E4", "E7", "E9", "F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

@@ -178,8 +178,10 @@ def test_temperature_default_e_zero():
     assert cliente.temperature == 0.0
 
 
-def test_classificar_sem_thinking_passa_temperature_zero():
+def test_classificar_sem_thinking_nao_passa_temperature():
     # Caminho de produção (jornal_diario usa extended_thinking=False).
+    # O SDK anthropic atual não aceita temperature em messages.create()
+    # (ver nota em ClienteAnthropic.classificar); passar geraria TypeError.
     cliente = ClienteAnthropic(api_key="sk-ant-test", extended_thinking=False)
     mock_client = MagicMock()
     mock_client.messages.create.return_value = _criar_resposta_mock("x")
@@ -188,7 +190,7 @@ def test_classificar_sem_thinking_passa_temperature_zero():
     cliente.classificar("teste")
 
     call_kwargs = mock_client.messages.create.call_args.kwargs
-    assert call_kwargs["temperature"] == 0.0
+    assert "temperature" not in call_kwargs
 
 
 def test_classificar_com_thinking_nao_passa_temperature():
@@ -205,7 +207,8 @@ def test_classificar_com_thinking_nao_passa_temperature():
     assert "temperature" not in call_kwargs
 
 
-def test_classificar_respeita_temperature_customizada():
+def test_classificar_ignora_temperature_customizada():
+    # temperature segue no __init__ só por compatibilidade de assinatura.
     cliente = ClienteAnthropic(
         api_key="sk-ant-test",
         extended_thinking=False,
@@ -218,7 +221,7 @@ def test_classificar_respeita_temperature_customizada():
     cliente.classificar("teste")
 
     call_kwargs = mock_client.messages.create.call_args.kwargs
-    assert call_kwargs["temperature"] == 0.7
+    assert "temperature" not in call_kwargs
 
 
 # ---------------------------------------------------------------------------
